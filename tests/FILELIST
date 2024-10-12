@@ -9,6 +9,7 @@ nqueens.c
 psum_test.c
 quicksort.c
 simpson.c
+kenken3.c
 threadpool.h
 threadpool_lib.c
 threadpool_lib.h
@@ -23,3 +24,4 @@ threadpool_test7.c
 threadpool_test8.c
 threadpool_test9.c
 sigaltstack.suppression
+kenken

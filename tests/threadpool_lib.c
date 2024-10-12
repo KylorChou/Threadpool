@@ -196,8 +196,10 @@ catch_segfault(int signo, siginfo_t *info, void * _ctxt)
  * Fork/Join frameworks with child stealing may suffer from high stack
  * consumption.
  * Install a handler to detect stack overflow.
+ * Returns a pointer to dynamically allocated memory that should be
+ * freed before the threads exits
  */
-void install_stack_overflow_handler(void) 
+void *install_stack_overflow_handler(void) 
 {
     struct sigaction act;
 #define ALT_STACK_SIZE 16*1024
@@ -220,4 +222,5 @@ void install_stack_overflow_handler(void)
         perror ("sigaction");
         exit (EXIT_FAILURE); 
     }
+    return ss.ss_sp;
 }

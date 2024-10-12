@@ -131,7 +131,7 @@ if list_tests:
     sys.exit()
 
 def copyfile(src, dst):
-    cmd = "cp %s %s" % (src, dst)
+    cmd = "cp -R %s %s" % (src, dst)
     if verbose:
         print (cmd)
     ex = os.system(cmd)

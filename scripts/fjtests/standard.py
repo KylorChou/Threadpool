@@ -146,6 +146,15 @@ tests = [
         ]
     ),
     threadpool_test(
+        name="kenken3",
+        command="./kenken3",
+        description="Ken-Ken You Do It",
+        runs=[
+            test_run(name="kenken", args=[], thread_count=full_half_quarter,
+                     is_benchmarked=True, timeout=40),
+        ]
+    ),
+    threadpool_test(
         name="simpson",
         command="./simpson",
         description="parallel Simpson integration",

@@ -10,50 +10,28 @@
 #
 # for benchmarking we'll use this.
 # Note that this defines NDEBUG, which removes all assert()s from your code
-CFLAGS=-pthread -Wall -O3 -Werror -Wmissing-prototypes -DNDEBUG
-LDFLAGS=-pthread
+# LTO should inline all list functions, among other things.
+#
+CFLAGS=-pthread -flto=auto -Wall -O3 -Werror -Wmissing-prototypes -DNDEBUG
+LDFLAGS=-pthread -flto=auto
 LDLIBS=-lm
-# for debugging, you may use these 2 instead
+# for debugging, you should use these 2 instead
 #LDFLAGS=-pthread -fsanitize=undefined
-#CFLAGS=-Wall -O0 -ggdb -Werror -Wmissing-prototypes -fsanitize=undefined
+#CFLAGS=-pthread -Wall -O0 -ggdb -Werror -Wmissing-prototypes -fsanitize=undefined
 
-OBJ=threadpool.o list.o threadpool_lib.o
+OBJECTS=threadpool.o list.o threadpool_lib.o
+HEADERS=$(patsubst %.o, %.h, $(OBJECTS))
 
-ALL=quicksort psum_test fib_test mergesort nqueens simpson \
+ALL=quicksort psum_test fib_test mergesort nqueens simpson kenken3 \
 	threadpool_test threadpool_test2 threadpool_test3 threadpool_test4 threadpool_test5 \
 	threadpool_test6 threadpool_test7 threadpool_test8 threadpool_test9
 
 all: $(ALL)
 
-threadpool_test9: threadpool_test9.o $(OBJ)
+$(OBJECTS): $(HEADERS)
 
-threadpool_test8: threadpool_test8.o $(OBJ)
-
-threadpool_test7: threadpool_test7.o $(OBJ)
-
-threadpool_test6: threadpool_test6.o $(OBJ)
-
-threadpool_test5: threadpool_test5.o $(OBJ)
-
-threadpool_test4: threadpool_test4.o $(OBJ)
-
-threadpool_test3: threadpool_test3.o $(OBJ)
-
-threadpool_test2: threadpool_test2.o $(OBJ)
-
-threadpool_test: threadpool_test.o $(OBJ)
-
-quicksort: quicksort.o $(OBJ)
-
-nqueens: nqueens.o $(OBJ)
-
-mergesort: mergesort.o $(OBJ)
-
-psum_test: psum_test.o $(OBJ)
-
-fib_test: fib_test.o $(OBJ)
-
-simpson: simpson.o $(OBJ)
+$(ALL): %: %.o $(OBJECTS) $(HEADERS)
+	$(CC) $(LDFLAGS) -o $@ $< $(OBJECTS) $(LDLIBS)
 
 clean:
 	rm -f *.o $(ALL)

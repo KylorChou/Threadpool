@@ -18,4 +18,4 @@ uint64_t get_overall_cpu_consumption(struct benchmark_data *bdata);
 
 /* Worker threads can install this handler to guess whether a segmentation
  * fault may be the result of stack overflow. */
-void install_stack_overflow_handler(void);
+void *install_stack_overflow_handler(void);
