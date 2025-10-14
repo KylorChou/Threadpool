@@ -46,6 +46,8 @@ benchmark_times = {
     'quicksort large': 19.81442,
     'mergesort large': 22.33417,
     'fibonacci 41':    5.000,
+    'simpson':         25.000,
+    'kenken':          25.000,
 }
 
 tests = load_test_module('standard')
