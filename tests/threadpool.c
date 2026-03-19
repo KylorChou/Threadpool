@@ -48,7 +48,7 @@ struct future {
 
     pthread_cond_t waitConditional; //Like in thread pool except it used to wait
     //except operates based on the conditional state
-    struct thread_pool *mutexPool; //Points back to the pool to find the mutex
+    struct thread_pool *overallPool; //Points back to the pool overall structure
     struct list_elem allElements; //All the elements of the lists
     enum track_status currentStatus; //Will update the status of the track
 };
@@ -150,7 +150,7 @@ struct future * thread_pool_submit(struct thread_pool *pool,
     //of each of the tasks that we push
     struct future *startPool = (struct future *) malloc(sizeof(struct future));
 
-    startPool -> mutexPool = pool;
+    startPool -> overallPool = pool;
     startPool -> futureExec = task;
     startPool -> dataPassed = data; //updating the data and task fields
     //along with status, conditional variable, and pool pointer
