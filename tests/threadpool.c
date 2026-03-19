@@ -66,9 +66,51 @@ static void *measurement_thread(void *argThread)
     //Now that the mutex is locked we need to loop through and ensure that
     //the thread was properly shutdown from the lock, if not then we highlight
     //the condition variable to catch with the sleep
-    while (!castPool->verifyShutdown)
+    while (true)
     {
-        pthread_cond_wait(&castPool->waitThread, &castPool->mutexThread);
+        //Conditional check
+        //If the queue is empty, meaning there are no tasks left
+        //and if the shutdown flag is set to true
+        //break out of the loop and end the thread
+        if (castPool->verifyShutdown && list_empty(&castPool->globalList)) {
+            break;
+        }
+
+        //Checks if the queue isn't empty/tasks still exist
+        if (!list_empty(&castPool->globalList)) {
+
+            //Pops the front of the queue and gets the future that is tied to it
+            //Uses the pointer to get the future
+            struct list_elem *currElt = list_pop_front(&castPool->globalList);
+            struct future *currTask = list_entry(currElt, struct future, allElements);
+
+            //Updates the status of the current task to be in progress
+            currTask->currentStatus = inProgress;
+
+            //Unlocks the mutex so that other threads can access the queue
+            pthread_mutex_unlock(&castPool -> mutexThread);
+            
+            //Runs the task and updates the return data based on the function pointer and the data passed
+            currTask->dataReturn = currTask->futureExec(castPool, currTask->dataPassed);
+
+            //Once the task is finished, lock the mutex
+            pthread_mutex_lock(&castPool -> mutexThread);
+
+            //We set the status of the current task to done
+            //Then we broadcast to any threads that are waiting on the conditional that the task is done
+            //This will wake up the future_get() waiters
+            currTask->currentStatus = isDone;
+            pthread_cond_broadcast(&currTask->waitConditional);
+
+            //Following the statement, we can reloop
+            //allowing us to continue to execute tasks from the queue until the break condition is met
+        }
+
+        //If neither the conditionals above are met
+        //we wait on conditional variable to go back to sleep until the next signal is sent
+        else {
+            pthread_cond_wait(&castPool->waitThread, &castPool->mutexThread);
+        }
     }
 
     //Then we have it unlock
@@ -172,13 +214,35 @@ struct future * thread_pool_submit(struct thread_pool *pool,
 
 }
 
+//Function to get the return data from the future
+//after the task has been completed
 void * future_get(struct future *f)
 {
-    return NULL;
+    //First we need to lock the mutex after optaining the pool pointer
+    struct thread_pool *pool = f->overallPool;
+    pthread_mutex_lock(&pool -> mutexThread);
+
+    //Next, we loop while the status of the future isn't done
+    //meaning that the task is still either in the queue or in progress
+    while (f->currentStatus != isDone) {
+
+        //We sleep until the conditional variable for the future is signaled
+        //This will indicate that the task is done
+        pthread_cond_wait(&f->waitConditional, &pool->mutexThread);
+    }
+
+    //Once the task is finished
+    //We can grab the return data and unlock the mutex before returning the data
+    void *res = f->dataReturn;
+    pthread_mutex_unlock(&pool-> mutexThread);
+    return res;
 }
 
+//Helper function to free the future struct and its conditional variable
+//from memory after the task is done and the return data as been obtained
 void future_free(struct future *f)
 {
-
+    pthread_cond_destroy(&f->waitConditional);
+    free(f);
 }
 
