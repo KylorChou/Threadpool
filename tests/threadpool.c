@@ -30,22 +30,27 @@ struct thread_pool {
     //currently within
 };
 
+//Tracking state for when its in queue, in progress, and done
+enum track_status {
+    inQueue, 
+    inProgress, 
+    isDone,
+};
+
 //Need to define the struct for the future and all its proper fields 
 //basically it should be able to hold everything about the task, like 
 //running state, etc
 struct future {
 
     fork_join_task_t futureExec; //pointer for the function to exec
-    void * data; //Represents the data to pass through
-    void * stored; //Represents what it returns
-
-    enum inQueue; //tracking state for when its in queue, in progress, and done
-    enum inProgress;
-    enum isDone;
+    void * dataPassed; //Represents the data to pass through
+    void * dataReturn; //Represents what it returns
 
     pthread_cond_t waitConditional; //Like in thread pool except it used to wait
     //except operates based on the conditional state
     struct thread_pool *mutexPool; //Points back to the pool to find the mutex
+    struct list_elem allElements; //All the elements of the lists
+    enum track_status currentStatus; //Will update the status of the track
 };
 
 
@@ -136,12 +141,33 @@ void thread_pool_shutdown_and_destroy(struct thread_pool *stopPool)
 
 }
 
-//Other stub functions implemented in the next phase
+//The point of this function is supposed to able to add to the global queue
+//and then update the thread with a signal
 struct future * thread_pool_submit(struct thread_pool *pool, 
     fork_join_task_t task, void * data)
 {
-    //The point of this function is supposed to able to add to the global queue
-    //and then update the thread with a signal
+    //First we allocate the new tasks and update them to contain the status 
+    //of each of the tasks that we push
+    struct future *startPool = (struct future *) malloc(sizeof(struct future));
+
+    startPool -> mutexPool = pool;
+    startPool -> futureExec = task;
+    startPool -> dataPassed = data; //updating the data and task fields
+    //along with status, conditional variable, and pool pointer
+    startPool -> currentStatus = inQueue;
+    pthread_cond_init(&startPool->waitConditional, NULL);
+
+    //Now we want to lock the mutex and then push that furture task into the 
+    //the global queue at the back
+    pthread_mutex_lock(&pool -> mutexThread);
+    list_push_back(&pool -> globalList, &startPool -> allElements);
+
+    //Then we update the signal, unlock, and return the future pointer
+    pthread_cond_signal(&pool -> waitThread);
+    pthread_mutex_unlock(&pool -> mutexThread);
+
+    return startPool;
+
 }
 
 void * future_get(struct future *f)
