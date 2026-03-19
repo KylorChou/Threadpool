@@ -152,7 +152,9 @@ struct future * thread_pool_submit(struct thread_pool *pool,
 
     startPool -> overallPool = pool;
     startPool -> futureExec = task;
-    startPool -> dataPassed = data; //updating the data and task fields
+    startPool -> dataPassed = data; 
+    startPool -> dataReturn = NULL;
+    //updating the data and task fields
     //along with status, conditional variable, and pool pointer
     startPool -> currentStatus = inQueue;
     pthread_cond_init(&startPool->waitConditional, NULL);
