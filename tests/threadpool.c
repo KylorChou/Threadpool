@@ -25,6 +25,27 @@ struct thread_pool {
     pthread_cond_t waitThread; //This represents the condition variable 
     //of the thread which will wait for the specific condition result
     bool verifyShutdown; //Flag to verify that the shut down occured properly
+
+    struct list globalList; //Represents the global list of all the threads
+    //currently within
+};
+
+//Need to define the struct for the future and all its proper fields 
+//basically it should be able to hold everything about the task, like 
+//running state, etc
+struct future {
+
+    fork_join_task_t futureExec; //pointer for the function to exec
+    void * data; //Represents the data to pass through
+    void * stored; //Represents what it returns
+
+    enum inQueue; //tracking state for when its in queue, in progress, and done
+    enum inProgress;
+    enum isDone;
+
+    pthread_cond_t waitConditional; //Like in thread pool except it used to wait
+    //except operates based on the conditional state
+    struct thread_pool *mutexPool; //Points back to the pool to find the mutex
 };
 
 
@@ -60,6 +81,8 @@ struct thread_pool * thread_pool_new(int nthreads)
 
     pthread_mutex_init(&memoryPool -> mutexThread, NULL);
     pthread_cond_init(&memoryPool -> waitThread, NULL);
+    list_init(&memoryPool -> globalList); //Initalizes the list to be used 
+    //in stage 2 now
 
     //Updating the flag and total threads now after
     memoryPool -> verifyShutdown = false;
@@ -117,7 +140,8 @@ void thread_pool_shutdown_and_destroy(struct thread_pool *stopPool)
 struct future * thread_pool_submit(struct thread_pool *pool, 
     fork_join_task_t task, void * data)
 {
-    return NULL; 
+    //The point of this function is supposed to able to add to the global queue
+    //and then update the thread with a signal
 }
 
 void * future_get(struct future *f)
