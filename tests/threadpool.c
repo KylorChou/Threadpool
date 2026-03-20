@@ -11,8 +11,10 @@
 #include "list.h"
 #include <stdbool.h>
 
-//Stage 1 requires implementation of the skeleton structure based on the threadpool.h
-//methods, but we dont want to implement the thread_pool submit and and future_get() methods yet
+//FAll 2026
+//CS 3214
+//Authors: aj1640, kylorc0624
+//Project 2
 
 //First we need to define the structs and functions 
 //that the thread pool should have access 
@@ -53,6 +55,12 @@ struct future {
     enum track_status currentStatus; //Will update the status of the track
 };
 
+//Decleare the use of a thread local storage that we can use to begin tracking
+//and implementing the idea of dividing the tasks amongest the thread i.e picking
+//up the slack basically
+static __thread bool verifyThreadWorking; //Highlights difference between the external 
+//threads and the already working threads
+
 
 //This function should represent the sleeping aspect, more specifically its
 //tied to how the threads are interacting through its conditional variable
@@ -60,6 +68,7 @@ static void *measurement_thread(void *argThread)
 {
     //First we want the thread arg to be able to access the entire thread pool
     //along with locking the mutex
+    verifyThreadWorking = true; //To ensure it can call the future_get method
     struct thread_pool *castPool = (struct thread_pool *)argThread;
     pthread_mutex_lock(&castPool -> mutexThread);
 
@@ -222,21 +231,40 @@ void * future_get(struct future *f)
     struct thread_pool *pool = f->overallPool;
     pthread_mutex_lock(&pool -> mutexThread);
 
-    //Next, we loop while the status of the future isn't done
-    //meaning that the task is still either in the queue or in progress
-    while (f->currentStatus != isDone) {
+    //Instead of having it sleep now, we want the tasks to instead be 
+    //implement the first form of helping, basically so the worked thread
+    //will instead execute the tasks that have not been started yet (no helping in progress tho)
 
-        //We sleep until the conditional variable for the future is signaled
-        //This will indicate that the task is done
-        //pthread_cond_wait(&f->waitConditional, &pool->mutexThread);
+    //First we want to check the status of the thread and the status of the 
+    //task 
+    if (verifyThreadWorking && f -> currentStatus == inQueue)
+    {
+        //Then we remove from queue and mark as in progress, while
+        //unlocking the mutex (allowing us to then run the task)
+        list_remove(&f -> allElements);
+        f -> currentStatus = inProgress;
+        pthread_mutex_unlock(&pool -> mutexThread);
 
-        //Instead of having it sleep now, we want the tasks to instead be 
-        //implement the first form of helping, basically so the worked thread
-        //will instead execute the tasks that have not been started yet (no helping in progress tho)
-
-        
+        //Runs the task and updates the return data based on the function pointer 
+        //and the data passed, then we relock the mutex, mark as done, and signal
+        //the conditional to update
+        f->dataReturn = f->futureExec(pool, f->dataPassed);
+        pthread_mutex_lock(&pool -> mutexThread);
+        f -> currentStatus = isDone;
+        pthread_cond_broadcast(&f -> waitConditional);
     }
 
+    else 
+    {
+        //Otherwise, we loop while the status of the future isn't done
+        //meaning that the task is still either in the queue or in progress
+        while (f->currentStatus != isDone) {
+        //Then the exteranl threads need to wait (pool thread call)
+        pthread_cond_wait(&f->waitConditional, &pool->mutexThread);
+        
+        }
+    }
+    
     //Once the task is finished
     //We can grab the return data and unlock the mutex before returning the data
     void *res = f->dataReturn;
