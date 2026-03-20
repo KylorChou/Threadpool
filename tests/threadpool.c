@@ -228,7 +228,13 @@ void * future_get(struct future *f)
 
         //We sleep until the conditional variable for the future is signaled
         //This will indicate that the task is done
-        pthread_cond_wait(&f->waitConditional, &pool->mutexThread);
+        //pthread_cond_wait(&f->waitConditional, &pool->mutexThread);
+
+        //Instead of having it sleep now, we want the tasks to instead be 
+        //implement the first form of helping, basically so the worked thread
+        //will instead execute the tasks that have not been started yet (no helping in progress tho)
+
+        
     }
 
     //Once the task is finished
