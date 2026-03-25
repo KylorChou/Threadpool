@@ -16,11 +16,19 @@
 //Authors: aj1640, kylorc0624
 //Project 2
 
+//We define a per worker struct that will represent a worker thread and its local queue
+//it will also contain a pointer to the overall pool to access global queues and fields
+struct per_worker {
+    struct thread_pool *overallPool; //Points back to the pool overall structure
+    struct list localQueue; //The local queue of the worker thread
+    pthread_t threadID; //The thread ID of the worker thread
+};
+
 //First we need to define the structs and functions 
 //that the thread pool should have access 
 struct thread_pool {
 
-    pthread_t *creatingThreads; //Will store the N threads tied to each of the ids
+    struct per_worker *workers; //Stores the worker threads in an array to loop through and access them
     int totalThreads; //Total threads counted
     pthread_mutex_t mutexThread;
     //Represents the locking mutex of the threads
@@ -58,7 +66,8 @@ struct future {
 //Decleare the use of a thread local storage that we can use to begin tracking
 //and implementing the idea of dividing the tasks amongest the thread i.e picking
 //up the slack basically
-static __thread bool verifyThreadWorking; //Highlights difference between the external 
+//Pointer will also now allow a thread a way to access its local queu on top of the identity check
+static __thread struct per_worker *currWorker = NULL; //Highlights difference between the external 
 //threads and the already working threads
 
 
@@ -68,22 +77,19 @@ static void *measurement_thread(void *argThread)
 {
     //First we want the thread arg to be able to access the entire thread pool
     //along with locking the mutex
-    verifyThreadWorking = true; //To ensure it can call the future_get method
-    struct thread_pool *castPool = (struct thread_pool *)argThread;
-    pthread_mutex_lock(&castPool -> mutexThread);
+    currWorker = (struct per_worker *)argThread; //To ensure it can call the future_get method
+    struct thread_pool *castPool = currWorker->overallPool; //To ensure it can call the future_get method
+    //by getting the pool from the worker
+    pthread_mutex_lock(&castPool->mutexThread);
 
     //Now that the mutex is locked we need to loop through and ensure that
     //the thread was properly shutdown from the lock, if not then we highlight
     //the condition variable to catch with the sleep
     while (true)
     {
-        //Conditional check
-        //If the queue is empty, meaning there are no tasks left
-        //and if the shutdown flag is set to true
-        //break out of the loop and end the thread
-        if (castPool->verifyShutdown && list_empty(&castPool->globalList)) {
-            break;
-        }
+
+        //This variable represents the current task that the thread is working on
+        struct future *currTask = NULL; 
 
         //Checks if the queue isn't empty/tasks still exist
         if (!list_empty(&castPool->globalList)) {
@@ -91,8 +97,31 @@ static void *measurement_thread(void *argThread)
             //Pops the front of the queue and gets the future that is tied to it
             //Uses the pointer to get the future
             struct list_elem *currElt = list_pop_front(&castPool->globalList);
-            struct future *currTask = list_entry(currElt, struct future, allElements);
+            currTask = list_entry(currElt, struct future, allElements);
+        }
 
+        //If the queue is empty, we want to check if there are any tasks in the local queues of the other threads
+        else {
+
+            //Loop through the other threads to find a task to steal
+            for (int i = 0; i < castPool->totalThreads; i++) {
+                //Set a pointer to the current thread we are trying to steal from
+                struct per_worker *stolen = &castPool->workers[i];
+                
+                //Ensure the list isn't empty and that we aren't trying to steal from the workers own local queue
+                if (stolen != currWorker && !list_empty(&stolen->localQueue)) {
+
+                    //Gets the task from the front the local queue from the thread we are
+                    //stealing from and updates the current task
+                    struct list_elem *stolenElt = list_pop_front(&stolen->localQueue);
+                    currTask = list_entry(stolenElt, struct future, allElements);
+
+                    break; // Exit the loop after stealing a task
+                }            
+            }
+        }
+
+        if (currTask != NULL) {
             //Updates the status of the current task to be in progress
             currTask->currentStatus = inProgress;
 
@@ -118,12 +147,23 @@ static void *measurement_thread(void *argThread)
         //If neither the conditionals above are met
         //we wait on conditional variable to go back to sleep until the next signal is sent
         else {
+
+            //Conditional check
+            //If the shutdown flag is set to true
+            //break out of the loop and end the thread
+            if (castPool->verifyShutdown) {
+                break;
+            }
+
             pthread_cond_wait(&castPool->waitThread, &castPool->mutexThread);
         }
     }
 
     //Then we have it unlock
     pthread_mutex_unlock(&castPool -> mutexThread);
+
+    currWorker = NULL; //Reset the thread local storage for the worker thread
+
     return NULL;
     
 }
@@ -144,14 +184,19 @@ struct thread_pool * thread_pool_new(int nthreads)
     memoryPool -> verifyShutdown = false;
     memoryPool -> totalThreads = nthreads;
 
-    //Doing this allows us to then allocate the array of thread IDS,
-    //which we can loop through 
-    memoryPool->creatingThreads = malloc(nthreads * sizeof(pthread_t));
+    //Allocates the worker threads in an array based on the number of threads
+    //And then loops to create the threads and update the local queue and pointers for each thread
+    memoryPool->workers = malloc(nthreads * sizeof(struct per_worker));
 
     for (int i = 0; i < nthreads; i ++)
     {
-        int value = pthread_create(&memoryPool -> creatingThreads[i], NULL, 
-            measurement_thread, memoryPool); //We make this call so we can
+        memoryPool->workers[i].overallPool = memoryPool; //Points back to the pool overall structure
+        list_init(&memoryPool->workers[i].localQueue); //Initalizes the local queue of the worker thread
+    }
+
+    for (int i = 0; i < nthreads; i++) {
+        int value = pthread_create(&memoryPool->workers[i].threadID, NULL, 
+            measurement_thread, &memoryPool->workers[i]); //We make this call so we can
             //update the position value to contain the new created thread
 
         if (value != 0)
@@ -180,14 +225,14 @@ void thread_pool_shutdown_and_destroy(struct thread_pool *stopPool)
     //on each to make sure everything is deleted
     for (int v = 0; v < stopPool -> totalThreads; v++)
     {
-        pthread_join(stopPool -> creatingThreads[v], NULL);
+        pthread_join(stopPool -> workers[v].threadID, NULL);//Points to the workers thread ID to join the thread
     }
 
     //And free and all the pass allocation
     pthread_mutex_destroy(&stopPool->mutexThread);
     pthread_cond_destroy(&stopPool->waitThread);
 
-    free(stopPool->creatingThreads);
+    free(stopPool->workers);
     free(stopPool);
 
 }
@@ -213,14 +258,20 @@ struct future * thread_pool_submit(struct thread_pool *pool,
     //Now we want to lock the mutex and then push that furture task into the 
     //the global queue at the back
     pthread_mutex_lock(&pool -> mutexThread);
-    list_push_back(&pool -> globalList, &startPool -> allElements);
+
+    if (currWorker != NULL && currWorker->overallPool == pool) {
+        // If the current thread is a worker thread and belongs to the same pool, add the task to its local queue
+        list_push_back(&currWorker->localQueue, &startPool->allElements);
+    } else {
+        // If the current thread is an external thread, add the task to the global queue
+        list_push_back(&pool -> globalList, &startPool -> allElements);
+    }
 
     //Then we update the signal, unlock, and return the future pointer
-    pthread_cond_signal(&pool -> waitThread);
+    pthread_cond_broadcast(&pool -> waitThread);
     pthread_mutex_unlock(&pool -> mutexThread);
 
     return startPool;
-
 }
 
 //Function to get the return data from the future
@@ -235,33 +286,32 @@ void * future_get(struct future *f)
     //implement the first form of helping, basically so the worked thread
     //will instead execute the tasks that have not been started yet (no helping in progress tho)
 
-    //First we want to check the status of the thread and the status of the 
-    //task 
-    if (verifyThreadWorking && f -> currentStatus == inQueue)
-    {
-        //Then we remove from queue and mark as in progress, while
-        //unlocking the mutex (allowing us to then run the task)
-        list_remove(&f -> allElements);
-        f -> currentStatus = inProgress;
-        pthread_mutex_unlock(&pool -> mutexThread);
+    //loop while the status of the future isn't done
+    //meaning that the task is still either in the queue or in progress
+    while (f->currentStatus != isDone) {
+        //First we want to check the status of the thread and the status of the 
+        //task 
+        if (currWorker != NULL && currWorker->overallPool == pool && f -> currentStatus == inQueue)
+        {
+            //Then we remove from queue and mark as in progress, while
+            //unlocking the mutex (allowing us to then run the task)
+            list_remove(&f -> allElements);
+            f -> currentStatus = inProgress;
+            pthread_mutex_unlock(&pool -> mutexThread);
 
-        //Runs the task and updates the return data based on the function pointer 
-        //and the data passed, then we relock the mutex, mark as done, and signal
-        //the conditional to update
-        f->dataReturn = f->futureExec(pool, f->dataPassed);
-        pthread_mutex_lock(&pool -> mutexThread);
-        f -> currentStatus = isDone;
-        pthread_cond_broadcast(&f -> waitConditional);
-    }
+            //Runs the task and updates the return data based on the function pointer 
+            //and the data passed, then we relock the mutex, mark as done, and signal
+            //the conditional to update
+            f->dataReturn = f->futureExec(pool, f->dataPassed);
+            pthread_mutex_lock(&pool -> mutexThread);
+            f -> currentStatus = isDone;
+            pthread_cond_broadcast(&f -> waitConditional);
+        }
 
-    else 
-    {
-        //Otherwise, we loop while the status of the future isn't done
-        //meaning that the task is still either in the queue or in progress
-        while (f->currentStatus != isDone) {
-        //Then the exteranl threads need to wait (pool thread call)
-        pthread_cond_wait(&f->waitConditional, &pool->mutexThread);
-        
+        else 
+        {   
+            //Then the external threads need to wait (pool thread call)
+            pthread_cond_wait(&f->waitConditional, &pool->mutexThread);
         }
     }
     
