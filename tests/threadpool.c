@@ -23,7 +23,6 @@ struct per_worker {
     struct list localQueue; //The local queue of the worker thread
     pthread_t threadID; //The thread ID of the worker thread
     pthread_mutex_t lockingWorker; //Protects the worker in the queue
-    pthread_cond_t perWorker; //For signaling within the queue of the workers
 };
 
 //First we need to define the structs and functions 
@@ -58,6 +57,7 @@ struct future {
     void * dataPassed; //Represents the data to pass through
     void * dataReturn; //Represents what it returns
 
+    pthread_mutex_t *overallWorker; //The set worker that will be used for protection later
     pthread_cond_t waitConditional; //Like in thread pool except it used to wait
     //except operates based on the conditional state
     struct thread_pool *overallPool; //Points back to the pool overall structure
@@ -71,7 +71,6 @@ struct future {
 //Pointer will also now allow a thread a way to access its local queu on top of the identity check
 static __thread struct per_worker *currWorker = NULL; //Highlights difference between the external 
 //threads and the already working threads
-
 
 //This function should represent the sleeping aspect, more specifically its
 //tied to how the threads are interacting through its conditional variable
@@ -179,9 +178,6 @@ struct thread_pool * thread_pool_new(int nthreads)
 
     pthread_mutex_init(&memoryPool -> mutexThread, NULL);
     pthread_cond_init(&memoryPool -> waitThread, NULL);
-
-    pthread_mutex_init(&memoryPool -> workers -> lockingWorker, NULL);
-    pthread_cond_init(&memoryPool -> workers -> perWorker, NULL); //Initalizes the new performance optimization measures for the workers
     list_init(&memoryPool -> globalList); //Initalizes the list to be used 
     //in stage 2 now
 
@@ -196,6 +192,7 @@ struct thread_pool * thread_pool_new(int nthreads)
     for (int i = 0; i < nthreads; i ++)
     {
         memoryPool->workers[i].overallPool = memoryPool; //Points back to the pool overall structure
+        pthread_mutex_init(&memoryPool -> workers[i].lockingWorker, NULL);//Initalizes the new performance optimization measures for the workers
         list_init(&memoryPool->workers[i].localQueue); //Initalizes the local queue of the worker thread
     }
 
@@ -255,6 +252,7 @@ struct future * thread_pool_submit(struct thread_pool *pool,
     startPool -> futureExec = task;
     startPool -> dataPassed = data; 
     startPool -> dataReturn = NULL;
+
     //updating the data and task fields
     //along with status, conditional variable, and pool pointer
     startPool -> currentStatus = inQueue;
@@ -267,10 +265,13 @@ struct future * thread_pool_submit(struct thread_pool *pool,
     if (currWorker != NULL && currWorker->overallPool == pool) {
         // If the current thread is a worker thread and belongs to the same pool, add the task to its local queue
         list_push_back(&currWorker->localQueue, &startPool->allElements);
+        startPool -> overallWorker = &currWorker -> lockingWorker; //references the worker lock
+         
     } else {
         // If the current thread is an external thread, add the task to the global queue
         list_push_back(&pool -> globalList, &startPool -> allElements);
-    }
+        startPool -> overallWorker = &pool -> mutexThread; //reference to the pool lock
+    }   
 
     //Then we update the signal, unlock, and return the future pointer
     pthread_cond_signal(&pool -> waitThread);
