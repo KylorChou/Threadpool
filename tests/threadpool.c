@@ -22,6 +22,8 @@ struct per_worker {
     struct thread_pool *overallPool; //Points back to the pool overall structure
     struct list localQueue; //The local queue of the worker thread
     pthread_t threadID; //The thread ID of the worker thread
+    pthread_mutex_t lockingWorker; //Protects the worker in the queue
+    pthread_cond_t perWorker; //For signaling within the queue of the workers
 };
 
 //First we need to define the structs and functions 
@@ -177,6 +179,9 @@ struct thread_pool * thread_pool_new(int nthreads)
 
     pthread_mutex_init(&memoryPool -> mutexThread, NULL);
     pthread_cond_init(&memoryPool -> waitThread, NULL);
+
+    pthread_mutex_init(&memoryPool -> workers -> lockingWorker, NULL);
+    pthread_cond_init(&memoryPool -> workers -> perWorker, NULL); //Initalizes the new performance optimization measures for the workers
     list_init(&memoryPool -> globalList); //Initalizes the list to be used 
     //in stage 2 now
 
@@ -268,7 +273,7 @@ struct future * thread_pool_submit(struct thread_pool *pool,
     }
 
     //Then we update the signal, unlock, and return the future pointer
-    pthread_cond_broadcast(&pool -> waitThread);
+    pthread_cond_signal(&pool -> waitThread);
     pthread_mutex_unlock(&pool -> mutexThread);
 
     return startPool;
