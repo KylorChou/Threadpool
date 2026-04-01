@@ -133,33 +133,41 @@ static void *measurement_thread(void *argThread)
         //Now we relase the locked pool (instead we are only going to attempt a number of times before going back to sleep to avoid keeping cpus running)
         pthread_mutex_unlock(&castPool -> mutexThread);
 
-         //Loop through the other threads to find a task to steal from the other woerks
-        for (int i = 0; i < castPool->totalThreads; i++) {
-            //Set a pointer to the current thread we are trying to steal from
-            struct per_worker *stolen = &castPool->workers[i];
-            if (stolen == currWorker)
-            {
-                continue;
-            }
-            pthread_mutex_lock(&stolen -> lockingWorker); //Get the lock of the current thread stolen
+        //In order to catch the fib and simp tests we want to change the implementation to have a delay a bit and not sleep immediately if there
+        //was not to steal. For that we need to incase the entire thing with a loop sequence so that the tasks created have time
+        bool sleepingStatus = false;
+        for (int value = 0; value < 500 && !sleepingStatus; value++) //value of 500 was experimented with and found to be the best in lowest times
+        {
+            //Loop through the other threads to find a task to steal from the other woerks
+            for (int i = 0; i < castPool->totalThreads; i++) {
 
-            //Ensure the list isn't empty and that we aren't trying to steal from the workers own local 
-            if (!list_empty(&stolen->localQueue)) {
+                //Set a pointer to the current thread we are trying to steal from
+                struct per_worker *stolen = &castPool->workers[i];
+                if (stolen == currWorker)
+                {
+                    continue;
+                }
+                pthread_mutex_lock(&stolen -> lockingWorker); //Get the lock of the current thread stolen
 
-            //Gets the task from the front the local queue from the thread we are
-            //stealing from and updates the current task
-            struct list_elem *stolenElt = list_pop_front(&stolen->localQueue);
-            currTask = list_entry(stolenElt, struct future, allElements);
+                //Ensure the list isn't empty and that we aren't trying to steal from the workers own local 
+                if (!list_empty(&stolen->localQueue)) {
 
-            currTask -> currentStatus = inProgress;     //Mark the stolen locked as the next in progress
-            pthread_mutex_unlock(&stolen -> lockingWorker); //And unlock
+                    //Gets the task from the front the local queue from the thread we are
+                    //stealing from and updates the current task
+                    struct list_elem *stolenElt = list_pop_front(&stolen->localQueue);
+                    currTask = list_entry(stolenElt, struct future, allElements);
+
+                    currTask -> currentStatus = inProgress;     //Mark the stolen locked as the next in progress
+                    pthread_mutex_unlock(&stolen -> lockingWorker); //And unlock
+                    sleepingStatus = true;
                     break; // Exit the loop after stealing a task
-            }            
-            pthread_mutex_unlock(&stolen -> lockingWorker);
+                }      
+                pthread_mutex_unlock(&stolen -> lockingWorker);
+            }
         }
 
         //This follow the same idea except we are running tasks that were stolen specifically
-        if (currTask != NULL) {
+        if (sleepingStatus) {
             //Runs the task and updates the return data based on the function pointer and the data passed
             currTask->dataReturn = currTask->futureExec(castPool, currTask->dataPassed);
 
