@@ -1,0 +1,39 @@
+The use of AI was mainly used to construct a breakdown of what the entire project/program was meant to do. We AI as a guiding 
+reference on how to tackle and apporach the solution for the implementation, we had it break down and explain the concept of the threadpool
+and when we were stuck with questions we asked it to explain a bit more. We want to be able to draft our own approaches and test them by using
+different resources across the lecture/internet on how to work with threads/threadpools and just used AI to expand that search/learning so we 
+better improve our implementation. 
+
+Stage 1: 
+This stage was the start of the project, as we want to model our skeleton accurately to what the project spec required. We wanted to make
+sure that in this stage we understand the basics of how the pthreads worked, getting the feeling and praticing with methods such as pthread_create(), 
+pthread_join(), pthread_mutex_lock/unlock, wait, etc. All to get a good idea of how the threads interacted, slept, wake up and functioned throughout 
+the program. In our design we made sure to define each of the struct/pthreads within our structs and what the represented for the rest of the functions, 
+this made them easy to reference and implement during our first intial optimization. While allowing us to experiment in later stages (such as stage 5) 
+in refactoring those same functions. 
+
+Stage2:
+This staged focused on the work sharing aspect of the threadpool. This stage introduces a single global queue protected by a single mutex and condition variable. When a task is submitted via thread_pool_submit(), it is allocated as a future struct, initialized with its function pointer, data, and an inQueue status, and pushed to the back of the global queue. A single cond_signal then wakes one idle worker. The worker loop runs continuously, checking the global queue on each iteration. When a task is found, it is popped from the front, marked inProgress, and the lock is released before execution so other threads can access the queue concurrently. Once the task completes, the lock is reacquired, the status is updated to isDone, and cond_broadcast notifies any threads blocked in future_get(). Workers that find an empty queue sleep on the pool's condition variable until signaled. The future_get() implementation blocks the caller on the future's own per-future condition variable until the task is complete, and future_free() destroys the condition variable and frees the allocation.
+
+Stage 3:
+This stage was focused directly on work helping aspect of the threadpool. This stage is centered on creating a thread local variable called currWorker which is a mutex
+thread that is meant to distinguish between the workers and the external threads. To do this, it involved modifying the current implementation of the future_get() method as 
+at this point (based on stage 2) it was always waiting. To do this we need to first check the status of thread and the status that the thread is at, this allows for the
+thread to actively update the and remove the specific tasks with the list_remove, marks it as inProgress. By doing that we are able to execute the task, by running the task and updating to return the data based on the function pointer. It then marks it as isDone, and relocks to then use the broadcast function to signal to the conditional. By doing this we are allowing the loop to continue to update each of the tasks of the threads within the queue, as we are actively checking its status on each of thread. The second check is the else condtion to check specifically against the worker in the thread, and its queue where it calls a wait like before in stage 2 for the external threads before retrying. 
+
+
+Stage 4:
+This staged focused on the work stealing aspect of the threadpool. This stage introduces per-worker structs, each containing a local deque and a pointer back to the pool. A thread-local pointer currWorker replaces the previous boolean flag, serving dual purpose as both an identity check and a direct reference to the calling worker's local queue.
+Task submission is now routing-aware. Internal submissions from worker threads push to the bottom of the submitting worker's local queue, while external submissions continue to use the global queue. The worker loop checks the global queue first, and if empty, iterates through all other workers' local queues attempting to steal a task from the front (LIFO local execution, FIFO stealing). After stealing, the worker breaks out of the search loop and executes the task directly. An additional shutdown check was added inside the sleep branch to handle the case where shutdown is signaled while all local queues are also empty. The currWorker pointer is reset to null on thread exit to cleanly restore external thread semantics.
+
+Stage 5:
+This finally stage was all about how we could reoptimize our project to match the peformance guildlines highlighted by the project. During the first inital run past stage 4, we
+noticed the high sys and user timings that the program was taking. This was due to the priority order of how our implementation handled its tasks, so we wanted to adjust each
+of the functions accordingly based on the tests. For the mergesort and quicksort we wanted to address the problem where our operation kept using the same pool -> mutexThread 
+which created a bottleneck as there was only one thread at a time actively working. Specifically with the future struct we implemented a pthread_mutex_t *overallWorker; which
+was meant to represent the protection of the workers that is never changed We then edited the reference of the overallWorker within the measurment_thread method in order to 
+account now account for external and internal worker stealing where even if one worker stole the futures from another, the lock from the overallWorker protected its future
+state. The remaining optimization tests involved issues with how we tracked the number of total workers that were or weren't in idle status throughout the process, so we initalized the int idleWorkers as a counter for the total number of workers that are meant to be ideal in the queue. This makes it so that when the threads go through the checks
+like in measurement_thread method when it passes through and gets its status update, we then increment/decrement the number of idleWorkers or update its position within the queue. This solved the issue of having idle workers just present within the system, creating a necessary filtration that we applied to similar methods such as the new, future_get, and submit. This fixed the assignment of how tasks were allocated as before it all ran through one currTask, by using an inner for loop first through the other threads to find a task to steal from the other works. This ensured the list wasn't empty and that were weren't trying to steal from local workers. We adapt a similar structure to expand the the local queue like we did with the global qeueu, where check each current element against the next and update accordingly. The last major optimization we tried to lower the timings in the measurement_thread method were we change the implementation to have a delay a bit and not sleep immediately if there was nothing to steal. This was done by to lower the timings for fib test was in the measurement_thread method were we change the implementation to have a delay a bit and not sleep immediately if there was not to steal. For that we need to incase the entire thing with a loop sequence so that the tasks created have time to go through. We did this by using the bool to loop through
+and check the status of whether not it be stolen, going through the local queue until it was found before updating that found status accordingly, so that loop could be broken as
+the task was now stolen. 
