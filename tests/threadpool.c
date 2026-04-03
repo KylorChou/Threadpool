@@ -61,7 +61,6 @@ struct future {
     pthread_mutex_t *overallWorker; //The set worker that will be used for protection later
     pthread_cond_t waitConditional; //Like in thread pool except it used to wait
     //except operates based on the conditional state
-    bool conditionalMet; //To check for the broadcast signals
     struct thread_pool *overallPool; //Points back to the pool overall structure
     struct list_elem allElements; //All the elements of the lists
     enum track_status currentStatus; //Will update the status of the track
@@ -84,137 +83,106 @@ static void *measurement_thread(void *argThread)
     struct thread_pool *castPool = currWorker->overallPool; //To ensure it can call the future_get method
     //by getting the pool from the worker
 
-    //Make sure that each iteration of the worker is locked
-    pthread_mutex_lock(&castPool -> mutexThread);
+    //We need to loop through and ensure that
+    //the thread was properly shutdown from the lock, if not then we highlight
+    //the condition variable to catch with the sleep
 
     //First we will attempt to loop through a certain number of times before giving up
     //(we are making this change to address the fib_test and simpson tests that are breaking)
     while (true)
     {
-        if (castPool->verifyShutdown) 
-        {
-            break;
-        }
-        
+        //This variable represents the current task that the thread is working on
+        struct future *currTask = NULL; 
+
+        //Make sure that each iteration of the worker is locked
+        pthread_mutex_lock(&castPool -> mutexThread);
+
         //Checks if the queue isn't empty/tasks still exist
         if (!list_empty(&castPool->globalList)) {
 
             //Pops the front of the queue and gets the future that is tied to it
             //Uses the pointer to get the future
             struct list_elem *currElt = list_pop_front(&castPool->globalList);
-            struct future *next = list_entry(currElt, struct future, allElements);
-
+            currTask = list_entry(currElt, struct future, allElements);
             //Marked with in progress now
-            next -> currentStatus = inProgress;
+            currTask -> currentStatus = inProgress;
+
+            //After that we need to run the task with no lock and then mark with the task being done, basically we are combining
+            //the implementation of the inProgress and isDone check into one for the shared tasks
             pthread_mutex_unlock(&castPool -> mutexThread);
 
             //Runs the task and updates the return data based on the function pointer and the data passed
-            next -> dataReturn = next->futureExec(castPool, next->dataPassed);
-
-            //We set the status of the current task to done 
-            //Then we broadcast to any threads that are waiting on the conditional that the task is done
-            //This will wake up the future_get() waiters
-            next -> currentStatus = isDone;
-
-            if (next -> conditionalMet)
-            {
-                pthread_cond_broadcast(&next ->waitConditional);
-            }
+            currTask->dataReturn = currTask->futureExec(castPool, currTask->dataPassed);
 
             //Once the task is finished, lock the task of the worker
-            pthread_mutex_lock(&castPool -> mutexThread);
-            continue;
-        }
-
-        //Now we can check our own local queue of tasks to make sure the same idea applies
-        //by expanding the local queue
-        pthread_mutex_lock(&currWorker->lockingWorker);
-        
-        if (!list_empty(&currWorker->localQueue)) {
-           
-            struct list_elem *currElt = list_pop_back(&currWorker->localQueue); //The LIFO and FIFO
-            //local execution and stealing
-            struct future *next = list_entry(currElt, struct future, allElements);
-            next->currentStatus = inProgress;
-
-            //unlocking both to then pass and update the return data
-            pthread_mutex_unlock(&currWorker->lockingWorker);
-            pthread_mutex_unlock(&castPool->mutexThread);
-
-            next->dataReturn = next->futureExec(castPool, next->dataPassed);
-
-            //Relocking then brodcast the updated signal to the threads
-            pthread_mutex_lock(&currWorker->lockingWorker);
-            next->currentStatus = isDone;
-
-            //Check with the signal conditional
-            if (next -> conditionalMet)
-            {
-                pthread_cond_broadcast(&next->waitConditional);
-            }
-            pthread_mutex_unlock(&currWorker->lockingWorker);
-
-            pthread_mutex_lock(&castPool->mutexThread);
-            continue;
-        }
-        pthread_mutex_unlock(&currWorker->lockingWorker);
-
-        //In order to catch the other tests we want to change the implementation to have a delay a bit and not sleep immediately if there
-        //was not to steal. For that we need to incase the entire thing with a loop sequence so that the tasks created have time
-        pthread_mutex_unlock(&castPool -> mutexThread);
-        struct future *stolenTasks = NULL;
-
-        for (int value = 0; value < castPool -> totalThreads && stolenTasks == NULL; value++) 
-        {
-            //Check the threads of the one stolen first for each worker
-            struct per_worker *targetTasks = &castPool -> workers[value];
-            if (targetTasks == currWorker)
-            {
-                continue;
-            }
-
-            pthread_mutex_lock(&targetTasks -> lockingWorker);
-            //Then we implement a similar concept with popping in front of the queue,
-            //except we break once its been found
-            if (!list_empty(&targetTasks -> localQueue))
-            {
-                //Pops the front of the queue and gets the future that is tied to it
-                //Uses the pointer to get the future
-                struct list_elem *currElt2 = list_pop_front(&targetTasks -> localQueue);
-                stolenTasks = list_entry(currElt2, struct future, allElements);
-
-                //updating the progress
-                stolenTasks -> currentStatus = inProgress;
-
-            }
-            //After that we need to run the task with no lock and then mark with the task being done
-            pthread_mutex_unlock(&targetTasks -> lockingWorker);
-
-        }
-
-        //This follow the same idea except we are running tasks that were stolen specifically
-        if (stolenTasks != NULL) {
-
-            //Runs the task and updates the return data based on the function pointer and the data passed
-            stolenTasks -> dataReturn = stolenTasks -> futureExec(castPool, stolenTasks -> dataPassed);
-
-            //Once the task is finished, lock the task of the worker
-            pthread_mutex_lock(stolenTasks -> overallWorker);
+            pthread_mutex_lock(currTask -> overallWorker);
 
             //We set the status of the current task to done
             //Then we broadcast to any threads that are waiting on the conditional that the task is done
             //This will wake up the future_get() waiters
-            stolenTasks -> currentStatus = isDone;
-
-            if (stolenTasks -> conditionalMet)
-            {
-                pthread_cond_broadcast(&stolenTasks -> waitConditional);
-            }
+            currTask->currentStatus = isDone;
+            pthread_cond_signal(&currTask->waitConditional);
 
             //Now instead of relooping until break condition is met we instead unlock the mutex
             //as that task is done due to the stealing being pushed through
-            pthread_mutex_unlock(stolenTasks -> overallWorker);
-            pthread_mutex_lock(&castPool -> mutexThread);
+            pthread_mutex_unlock(currTask -> overallWorker);
+            continue;
+        }
+
+        //If the queue is empty, we want to check if there are any tasks in the local queues of the other threads
+        //Now we relase the locked pool (instead we are only going to attempt a number of times before going back to sleep to avoid keeping cpus running)
+        pthread_mutex_unlock(&castPool -> mutexThread);
+
+        //In order to catch the fib and simp tests we want to change the implementation to have a delay a bit and not sleep immediately if there
+        //was not to steal. For that we need to incase the entire thing with a loop sequence so that the tasks created have time
+        bool sleepingStatus = false;
+        for (int value = 0; value < 500 && !sleepingStatus; value++) //value of 500 was experimented with and found to be the best in lowest times
+        {
+            //Loop through the other threads to find a task to steal from the other woerks
+            for (int i = 0; i < castPool->totalThreads; i++) {
+
+                //Set a pointer to the current thread we are trying to steal from
+                struct per_worker *stolen = &castPool->workers[i];
+                if (stolen == currWorker)
+                {
+                    continue;
+                }
+                pthread_mutex_lock(&stolen -> lockingWorker); //Get the lock of the current thread stolen
+
+                //Ensure the list isn't empty and that we aren't trying to steal from the workers own local 
+                if (!list_empty(&stolen->localQueue)) {
+
+                    //Gets the task from the front the local queue from the thread we are
+                    //stealing from and updates the current task
+                    struct list_elem *stolenElt = list_pop_front(&stolen->localQueue);
+                    currTask = list_entry(stolenElt, struct future, allElements);
+
+                    currTask -> currentStatus = inProgress;     //Mark the stolen locked as the next in progress
+                    pthread_mutex_unlock(&stolen -> lockingWorker); //And unlock
+                    sleepingStatus = true;
+                    break; // Exit the loop after stealing a task
+                }      
+                pthread_mutex_unlock(&stolen -> lockingWorker);
+            }
+        }
+
+        //This follow the same idea except we are running tasks that were stolen specifically
+        if (sleepingStatus) {
+            //Runs the task and updates the return data based on the function pointer and the data passed
+            currTask->dataReturn = currTask->futureExec(castPool, currTask->dataPassed);
+
+            //Once the task is finished, lock the task of the worker
+            pthread_mutex_lock(currTask -> overallWorker);
+
+            //We set the status of the current task to done
+            //Then we broadcast to any threads that are waiting on the conditional that the task is done
+            //This will wake up the future_get() waiters
+            currTask->currentStatus = isDone;
+            pthread_cond_signal(&currTask->waitConditional);
+
+            //Now instead of relooping until break condition is met we instead unlock the mutex
+            //as that task is done due to the stealing being pushed through
+            pthread_mutex_unlock(currTask -> overallWorker);
             continue;
         }
 
@@ -222,8 +190,7 @@ static void *measurement_thread(void *argThread)
         //we wait on conditional variable to go back to sleep until the next signal is sent
         else {
 
-            //Relocking first
-            pthread_mutex_lock(&castPool -> mutexThread);
+            pthread_mutex_lock(&castPool->mutexThread);
 
             //Conditional check
             //If the shutdown flag is set to true
@@ -232,18 +199,21 @@ static void *measurement_thread(void *argThread)
                 break;
             }
 
-            //Also check the queue again
-            if (!list_empty(&castPool -> globalList))
+            //Updating another check in order to address the fib_test hanging and simp timing, by checking across
+            //the entire queues to ensure that there is no threads
+            if (!list_empty(&castPool -> globalList)) 
             {
+                pthread_mutex_unlock(&castPool -> mutexThread);
                 continue;
             }
 
-            castPool-> idleWorkers++; //Update the number of ideal workers in queue
-            pthread_cond_wait(&castPool->waitThread, &castPool->mutexThread);
-            castPool -> idleWorkers --; //After the queue we decrement as we want to remove the total number left after being assigned in queue
         }
-
+        castPool-> idleWorkers++; //Update the number of ideal workers in queue
+        pthread_cond_wait(&castPool->waitThread, &castPool->mutexThread);
+        castPool -> idleWorkers --; //After the queue we decrement as we want to remove the total number left after being assigned in queue
+        pthread_mutex_unlock(&castPool->mutexThread);
     }
+
     //Then we have it unlock
     pthread_mutex_unlock(&castPool -> mutexThread);
     currWorker = NULL; //Reset the thread local storage for the worker thread
@@ -339,13 +309,15 @@ struct future * thread_pool_submit(struct thread_pool *pool,
     startPool -> futureExec = task;
     startPool -> dataPassed = data; 
     startPool -> dataReturn = NULL;
-    startPool -> currentStatus = inQueue; 
-    startPool -> conditionalMet = false;
+    startPool -> currentStatus = inQueue; //Update the status to reflect the pushed change
 
     //updating the data and task fields
     //along with status, conditional variable, and pool pointer
+    startPool -> currentStatus = inQueue;
+    pthread_cond_init(&startPool->waitConditional, NULL);
 
     if (currWorker != NULL && currWorker->overallPool == pool) {
+        startPool -> overallWorker = &currWorker -> lockingWorker; //references the worker lock
 
         startPool -> overallWorker = &currWorker -> lockingWorker;
         // If the current thread is a worker thread and belongs to the same pool, add the task to its local queue
@@ -355,13 +327,13 @@ struct future * thread_pool_submit(struct thread_pool *pool,
 
         //Signaling when there are workers are asleep and need to be assigned a task
         //along with unlocking the briefly
-        pthread_mutex_lock(&pool -> mutexThread);
         if (pool -> idleWorkers > 0)
         {
+            pthread_mutex_lock(&pool -> mutexThread);
             pthread_cond_signal(&pool -> waitThread);
+            pthread_mutex_unlock(&pool -> mutexThread);
+            //Then we update the unlcok and return the future pointer
         }
-        pthread_mutex_unlock(&pool -> mutexThread);
-        //Then we update the unlcok and return the future pointer
          
     } else {
         startPool -> overallWorker = &pool -> mutexThread; //reference to the pool lock
@@ -370,10 +342,7 @@ struct future * thread_pool_submit(struct thread_pool *pool,
         list_push_back(&pool -> globalList, &startPool -> allElements);
 
         //Same idea here with the signaling and unlocking briefly
-        if (pool -> idleWorkers > 0)
-        {
-            pthread_cond_signal(&pool -> waitThread);
-        }
+        pthread_cond_signal(&pool -> waitThread);
         pthread_mutex_unlock(&pool -> mutexThread);
     }   
 
@@ -407,26 +376,14 @@ void * future_get(struct future *f)
             //Runs the task and updates the return data based on the function pointer 
             //and the data passed, then we relock the mutex, mark as done, and signal
             //the conditional to update
-            f->dataReturn = f->futureExec(f->overallPool, f->dataPassed);
+            f->dataReturn = f->futureExec(f -> overallPool, f->dataPassed);
             pthread_mutex_lock(f -> overallWorker);
             f -> currentStatus = isDone;
-
-            //We only want to broadcast if the conditional is met
-            if (f -> conditionalMet)
-            {
-                pthread_cond_broadcast(&f -> waitConditional);
-            }
-            break;
+            pthread_cond_broadcast(&f -> waitConditional);
         }
 
         else 
         {   
-            //Same check to check the occupany of the task
-            if (!f -> conditionalMet)
-            {
-                pthread_cond_init(&f -> waitConditional, NULL);
-                f -> conditionalMet = true;
-            }
             //Then the external threads need to wait 
             pthread_cond_wait(&f -> waitConditional, f -> overallWorker);
         }
@@ -443,10 +400,7 @@ void * future_get(struct future *f)
 //from memory after the task is done and the return data as been obtained
 void future_free(struct future *f)
 {
-    if (f -> conditionalMet)
-    {
-        pthread_cond_destroy(&f->waitConditional);
-    }
+    pthread_cond_destroy(&f->waitConditional);
     free(f);
 }
 
